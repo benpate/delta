@@ -77,6 +77,12 @@ func (v String) IsChanged() bool {
 	return v.current != v.original
 }
 
+// Transition returns the move this value has made since it was loaded, from its original
+// value to its current one
+func (v String) Transition() Transition[string] {
+	return NewTransition(v.original, v.current)
+}
+
 // IsZero returns TRUE if the current value is the zero value for this type
 func (v String) IsZero() bool {
 	return v.current == ""

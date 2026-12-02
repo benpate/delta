@@ -186,6 +186,7 @@ func requireObjectID(t *testing.T, value ObjectID, current primitive.ObjectID, o
 	require.Equal(t, current != original, value.IsChanged(), "IsChanged")
 	require.Equal(t, current == original, value.NotChanged(), "NotChanged")
 	require.Equal(t, current == primitive.NilObjectID, value.IsZero(), "IsZero")
+	require.Equal(t, NewTransition(original, current), value.Transition(), "Transition")
 }
 
 // changedObjectID returns an ObjectID whose current value and baseline differ

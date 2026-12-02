@@ -213,6 +213,7 @@ func requireString(t *testing.T, value String, current string, original string) 
 	require.Equal(t, current != original, value.IsChanged(), "IsChanged")
 	require.Equal(t, current == original, value.NotChanged(), "NotChanged")
 	require.Equal(t, current == "", value.IsZero(), "IsZero")
+	require.Equal(t, NewTransition(original, current), value.Transition(), "Transition")
 }
 
 // plainStringViaJSON returns what a plain string becomes after a trip through JSON

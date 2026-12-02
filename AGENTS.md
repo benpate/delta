@@ -1,6 +1,6 @@
 # delta — Notes for AI Agents
 
-See [README.md](README.md) for what delta is. One file per type (`bool.go`, `string.go`, `objectId.go`, `slice.go`), each with a `_test.go` beside it. These are the rules that the code does not show.
+See [README.md](README.md) for what delta is. One file per type (`bool.go`, `int.go`, `string.go`, `objectId.go`, `slice.go`), each with a `_test.go` beside it, and `transition.go` for the value that `Transition()` returns. These are the rules that the code does not show.
 
 ## The baseline
 
@@ -9,11 +9,17 @@ See [README.md](README.md) for what delta is. One file per type (`bool.go`, `str
 - **`Set`, `Clear`, `SetValue`, and `SetIndex` write `current` only.** `Clear` is a change like any other, unless the baseline was already the zero value.
 - **Mutating methods take a pointer receiver; readers take a value receiver.** Store a wrapper as an addressable struct field, not as a map value, or `Set` will not stick.
 
+## `Transition`
+
+- **`Transition()` is `Original()` and `Value()` as one comparable value,** so a caller can `switch` on the move a state has made (Ben, 2026-12-02; Emissary's `Relay.Save` is the first user). `Bool`, `Int`, `String`, and `ObjectID` have it. `Slice` does not, because a list is not comparable.
+- **A case is written with `NewTransition(from, to)`, never a formatted string.** A string such as `"REJECTED -> ACCEPTED"` still compiles after a constant is renamed, and then matches nothing.
+- **It follows the baseline rules above.** Two calls to `Set` report one move, from the original to the latest, and `Reset` ends the move.
+
 ## Unmarshalling
 
 - **Unmarshal sets `original` and `current` together, and only on success.** A failed decode must change neither. Every type's tests and `Fuzz*_Unmarshal*` targets check it; keep the rule for any new type.
-- **Every JSON decoder, and both `Slice` decoders, decode into a local value and assign afterwards.** Decoding in place is unsafe wherever a decoder can write part of a value before it fails. The scalar BSON decoders still decode into `original` in place and then copy to `current`; their tests show that a failure leaves `original` alone.
-- **A JSON `null` becomes the zero value for both fields, and discards a pending edit without an error.** That is `false`, `""`, the nil ObjectID, or the empty list. Decoding into a local zero value is what makes this so; decoding in place would leave the old value behind.
+- **Every JSON decoder, and both `Slice` decoders, decode into a local value and assign afterwards.** Decoding in place is unsafe wherever a decoder can write part of a value before it fails. The `Bool`, `String`, and `ObjectID` BSON decoders still decode into `original` in place and then copy to `current`; their tests show that a failure leaves `original` alone. `Int` decodes into a copy of the baseline, which gives the same results and needs no such proof.
+- **A JSON `null` becomes the zero value for both fields, and discards a pending edit without an error.** That is `false`, `0`, `""`, the nil ObjectID, or the empty list. Decoding into a local zero value is what makes this so; decoding in place would leave the old value behind.
 
 ## `ObjectID`
 
@@ -21,10 +27,11 @@ See [README.md](README.md) for what delta is. One file per type (`bool.go`, `str
 - **The BSON path does use the driver's decoder, and it is looser.** It accepts an ObjectID, a null, a hex string in either case, and a 12-character string, which it reads as raw bytes. `TestObjectID_UnmarshalBSONValue` records what is accepted.
 - **`ObjectID.SetValue` treats an empty input as "clear".** `nil`, `""`, an empty byte slice, and a nil `*primitive.ObjectID` all set the nil ObjectID. A value with no string form (a struct, a `*string`) is an error, so that an unconvertible input is not mistaken for an empty one.
 
-## `String` and `Bool`
+## `String`, `Bool`, and `Int`
 
 - **`String.SetValue` formats numbers through rosetta's `convert.String`.** A whole-number float is written without decimals (`150`, since rosetta v0.46.0), and any other float is rounded to two (`33.33`). `TestString_SetValue` checks both, so a rosetta change fails here first.
-- **`Bool.SetValue` and `String.SetValue` never return an error.** They convert whatever they are given, so a value that cannot be converted becomes the zero value.
+- **`Int` stores a Go `int`.** The driver writes it as an int32 when it fits and an int64 otherwise, exactly as it writes a plain `int`, and reads either width back. A double with a fraction is refused, and JSON accepts only a whole number.
+- **`Bool.SetValue`, `Int.SetValue`, and `String.SetValue` never return an error.** They convert whatever they are given, so a value that cannot be converted becomes the zero value.
 
 ## `Slice`
 
@@ -48,7 +55,7 @@ rosetta's `delta.Slice` had no BSON methods, so the driver stored it as `{values
 
 ## Every type must keep satisfying the BSON `*Value` interfaces
 
-- **A method signature that drifts from the driver's fails silently.** `Bool`, `ObjectID`, `Slice`, and `String` serialize through `MarshalBSONValue`/`UnmarshalBSONValue`, with no `MarshalBSON` to fall back on. Go satisfies those interfaces structurally, so a mismatch still compiles, and the driver encodes the type with its default struct codec. Every field is unexported, so that writes `{}` with no error on either side.
+- **A method signature that drifts from the driver's fails silently.** `Bool`, `Int`, `ObjectID`, `Slice`, and `String` serialize through `MarshalBSONValue`/`UnmarshalBSONValue`, with no `MarshalBSON` to fall back on. Go satisfies those interfaces structurally, so a mismatch still compiles, and the driver encodes the type with its default struct codec. Every field is unexported, so that writes `{}` with no error on either side.
 - **The `var _ bson.ValueMarshaler = …` assertions in each `_test.go` turn that into a build failure. Do not delete them.** They matter most for the mongo-driver v2 upgrade (BUG-122), where the signature changes from `(bsontype.Type, []byte, error)` to `(byte, []byte, error)`.
 
 ## Adding a type

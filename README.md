@@ -13,6 +13,7 @@
 | Type | Wraps |
 |---|---|
 | `Bool` | `bool` |
+| `Int` | `int` |
 | `String` | `string` |
 | `ObjectID` | a MongoDB `primitive.ObjectID` |
 | `Slice[T]` | a list of any comparable type |
@@ -41,6 +42,26 @@ name.Original()  // "Sarah Reese"
 The baseline is captured when a value is constructed and when it is unmarshaled, so a record freshly loaded from the database reads as unchanged until your code writes to it. Nothing moves the baseline at a save, so call `Reset()` on each value once the save has succeeded.
 
 `Clear()` sets a value to the zero value for its type, and counts as a change like any other `Set`.
+
+### Check a state change
+
+`Transition()` returns the move a value has made since it was loaded, as a comparable value. A switch over it reads as the list of moves a state may make. `Bool`, `Int`, `String`, and `ObjectID` have it.
+
+```go
+state := delta.NewString("PENDING")
+state.Set("ACCEPTED")
+
+switch state.Transition() {
+
+case delta.NewTransition("PENDING", "ACCEPTED"):
+	// the request was accepted
+
+case delta.NewTransition("REJECTED", "ACCEPTED"):
+	// refuse: a rejected request cannot be accepted
+}
+```
+
+The move is measured from the value that was loaded, so two calls to `Set` report one move, from the original to the latest.
 
 ### Track a list
 

@@ -77,6 +77,12 @@ func (v Bool) IsChanged() bool {
 	return v.current != v.original
 }
 
+// Transition returns the move this value has made since it was loaded, from its original
+// value to its current one
+func (v Bool) Transition() Transition[bool] {
+	return NewTransition(v.original, v.current)
+}
+
 // IsZero returns TRUE if the current value is the zero value for this type
 func (v Bool) IsZero() bool {
 	return !v.current

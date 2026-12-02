@@ -146,6 +146,7 @@ func requireBool(t *testing.T, value Bool, current bool, original bool) {
 	require.Equal(t, original, value.Original(), "Original")
 	require.Equal(t, current != original, value.IsChanged(), "IsChanged")
 	require.Equal(t, current == original, value.NotChanged(), "NotChanged")
+	require.Equal(t, NewTransition(original, current), value.Transition(), "Transition")
 }
 
 // eachBoolPair calls the function once for every combination of two booleans
