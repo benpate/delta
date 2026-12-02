@@ -30,8 +30,8 @@ See [README.md](README.md) for what delta is. One file per type (`bool.go`, `int
 ## `String`, `Bool`, and `Int`
 
 - **`String.SetValue` formats numbers through rosetta's `convert.String`.** A whole-number float is written without decimals (`150`, since rosetta v0.46.0), and any other float is rounded to two (`33.33`). `TestString_SetValue` checks both, so a rosetta change fails here first.
-- **`Int` stores a Go `int`.** The driver writes it as an int32 when it fits and an int64 otherwise, exactly as it writes a plain `int`, and reads either width back. A double with a fraction is refused, and JSON accepts only a whole number.
-- **`Bool.SetValue`, `Int.SetValue`, and `String.SetValue` never return an error.** They convert whatever they are given, so a value that cannot be converted becomes the zero value.
+- **`Int` stores a Go `int`.** The driver writes it as an int32 when it fits and an int64 otherwise, exactly as it writes a plain `int`, and reads either width back. A BSON double and a JSON number are accepted only when they are a whole number that an int can hold exactly, however the number is written (`7.0` and `1e3` are whole). A fraction, NaN, an infinity, and a value out of range are errors, and are never rounded or clamped. `Int` reads a double itself, because the driver checks only the upper bound.
+- **`Bool.SetValue`, `Int.SetValue`, and `String.SetValue` never return an error.** They convert whatever they are given, so a value with nothing to convert becomes the zero value. For `Int`, a float is cut off at its decimal point, and a number out of range becomes the nearest limit. `Int` reads unsigned integers itself, because rosetta's `convert.Int` reads every one of them as zero.
 
 ## `Slice`
 

@@ -11,6 +11,7 @@ import (
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/bsontype"
 	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/x/bsonx/bsoncore"
 )
 
 /******************************************
@@ -211,11 +212,26 @@ func TestInt_SetValue(t *testing.T) {
 	check("string", "42", 42)
 	check("negative string", "-42", -42)
 
-	// Anything rosetta cannot read as a whole number is stored as zero, without an error
+	// An unsigned integer keeps its value, and one too large for an int becomes the largest int
+	check("uint", uint(7), 7)
+	check("uint8", uint8(7), 7)
+	check("uint16", uint16(7), 7)
+	check("uint32", uint32(7), 7)
+	check("uint64", uint64(7), 7)
+	check("uint64 too large", uint64(math.MaxUint64), math.MaxInt)
+	check("uint64 one past the largest int", uint64(math.MaxInt)+1, math.MaxInt)
+
+	// A float is cut off at its decimal point, and one out of range becomes the nearest limit
+	check("float with a fraction", 7.5, 7)
+	check("negative float with a fraction", -7.5, -7)
+	check("float too large", 1e300, math.MaxInt)
+
+	// A value with no number in it is stored as zero, without an error
 	check("nil", nil, 0)
 	check("empty string", "", 0)
 	check("word", "seven", 0)
 	check("struct", struct{}{}, 0)
+	check("slice", []int{7}, 0)
 }
 
 /******************************************
@@ -265,6 +281,21 @@ func TestInt_UnmarshalJSON(t *testing.T) {
 
 	// A JSON null becomes zero, and discards a pending edit
 	check(`null`, 0)
+
+	// A whole number is accepted however it is written
+	check(`7.0`, 7)
+	check(`-7.0`, -7)
+	check(`1e3`, 1000)
+	check(`1E0`, 1)
+	check(`-0.0`, 0)
+	check(`-9223372036854775808`, math.MinInt64)
+
+	// RULE: A number that an int cannot hold exactly is refused, never rounded or clamped
+	checkErr(`9223372036854775808`)
+	checkErr(`9.223372036854775808e18`)
+	checkErr(`-1e300`)
+	checkErr(`1e300`)
+	checkErr(`0.5`)
 
 	checkErr(`"42"`)
 	checkErr(`1.5`)
@@ -357,8 +388,18 @@ func TestInt_UnmarshalBSONValue(t *testing.T) {
 	check("int64 wide", int64(math.MaxInt64), math.MaxInt64)
 	check("int", 42, 42)
 	check("whole double", 7.0, 7)
+	check("negative whole double", -7.0, -7)
+	check("smallest int as a double", -9223372036854775808.0, math.MinInt64)
 
+	// RULE: A double that an int cannot hold exactly is refused, never clamped to a limit
 	checkErrFrom("fractional double", 7.5)
+	checkErrFrom("double one past the largest int", 9223372036854775808.0)
+	checkErrFrom("double far too large", 1e300)
+	checkErrFrom("double far too small", -1e300)
+	checkErrFrom("positive infinity", math.Inf(1))
+	checkErrFrom("negative infinity", math.Inf(-1))
+	checkErrFrom("not a number", math.NaN())
+	checkErr("truncated double", bson.TypeDouble, []byte{1, 0, 0})
 	checkErrFrom("string", "7")
 	checkErrFrom("document", bson.M{"a": 1})
 	checkErrFrom("array", bson.A{1})
@@ -454,10 +495,11 @@ func FuzzInt_SetValue(f *testing.F) {
 	})
 }
 
-// FuzzInt_UnmarshalJSON verifies that arbitrary JSON decodes exactly as it does for a plain int
+// FuzzInt_UnmarshalJSON verifies that arbitrary JSON decodes as it does for a plain int, and that a
+// whole number written as a float decodes too
 func FuzzInt_UnmarshalJSON(f *testing.F) {
 
-	seeds := []string{`0`, `42`, `-42`, `null`, `"42"`, `1.5`, `true`, `{}`, `[]`, ``, ` 7 `, `4 2`, `9223372036854775808`, `1e3`}
+	seeds := []string{`0`, `42`, `-42`, `null`, `"42"`, `1.5`, `true`, `{}`, `[]`, ``, ` 7 `, `4 2`, `9223372036854775808`, `1e3`, `7.0`, `-1e300`, `9.223372036854775808e18`}
 	for _, seed := range seeds {
 		f.Add([]byte(seed), 0)
 		f.Add([]byte(seed), 99)
@@ -470,8 +512,23 @@ func FuzzInt_UnmarshalJSON(f *testing.F) {
 		value := Int{current: baseline + 1, original: baseline}
 
 		if err := json.Unmarshal(data, &plain); err != nil {
-			require.Error(t, value.UnmarshalJSON(data))
-			requireInt(t, value, baseline+1, baseline)
+
+			// A float is the second oracle, for a whole number that the int decoder refuses
+			number := 0.0
+			whole, isWhole := 0, false
+
+			if json.Unmarshal(data, &number) == nil {
+				whole, isWhole = wholeNumber(number)
+			}
+
+			if !isWhole {
+				require.Error(t, value.UnmarshalJSON(data))
+				requireInt(t, value, baseline+1, baseline)
+				return
+			}
+
+			require.NoError(t, value.UnmarshalJSON(data))
+			requireInt(t, value, whole, whole)
 			return
 		}
 
@@ -485,11 +542,12 @@ func FuzzInt_UnmarshalJSON(f *testing.F) {
 	})
 }
 
-// FuzzInt_UnmarshalBSONValue verifies that arbitrary BSON decodes exactly as it does for a plain int
+// FuzzInt_UnmarshalBSONValue verifies that arbitrary BSON decodes as it does for a plain int,
+// except that a double must be a whole number an int can hold
 func FuzzInt_UnmarshalBSONValue(f *testing.F) {
 
 	sources := []any{
-		int32(0), int32(7), int64(0), int64(-1), int64(math.MaxInt64), 0.0, 7.0, 0.5, primitive.Null{},
+		int32(0), int32(7), int64(0), int64(-1), int64(math.MaxInt64), 0.0, 7.0, 0.5, -1e300, 9223372036854775808.0, math.Inf(-1), primitive.Null{},
 		primitive.Undefined{}, "7", "", bson.M{"a": 1}, bson.A{1}, primitive.NewObjectID(),
 		primitive.DateTime(1), primitive.Binary{Data: []byte{1}}, primitive.NewDecimal128(0, 1), true,
 	}
@@ -509,6 +567,26 @@ func FuzzInt_UnmarshalBSONValue(f *testing.F) {
 		// A plain int that starts at the baseline is the oracle
 		plain := baseline
 		value := Int{current: baseline + 1, original: baseline}
+
+		// RULE: A double is never clamped, which is where this differs from the driver's own int
+		if bsontype.Type(bsonType) == bson.TypeDouble {
+
+			whole, isWhole := 0, false
+
+			if number, _, isDouble := bsoncore.ReadDouble(data); isDouble {
+				whole, isWhole = wholeNumber(number)
+			}
+
+			if !isWhole {
+				require.Error(t, value.UnmarshalBSONValue(bsontype.Type(bsonType), data))
+				requireInt(t, value, baseline+1, baseline)
+				return
+			}
+
+			require.NoError(t, value.UnmarshalBSONValue(bsontype.Type(bsonType), data))
+			requireInt(t, value, whole, whole)
+			return
+		}
 
 		if err := bson.UnmarshalValue(bsontype.Type(bsonType), data, &plain); err != nil {
 			require.Error(t, value.UnmarshalBSONValue(bsontype.Type(bsonType), data))

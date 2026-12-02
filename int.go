@@ -2,11 +2,13 @@ package delta
 
 import (
 	"encoding/json"
+	"math"
 
 	"github.com/benpate/derp"
 	"github.com/benpate/rosetta/convert"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/bsontype"
+	"go.mongodb.org/mongo-driver/x/bsonx/bsoncore"
 )
 
 // Int tracks changes to a value since it has been loaded into memory
@@ -100,6 +102,13 @@ func (v Int) GetValue() any {
 // SetValue implements schema.ValueSetter and updates the current value,
 // leaving the original value unchanged.
 func (v *Int) SetValue(value any) error {
+
+	// RULE: An unsigned integer is read here, because rosetta reads every one of them as zero
+	if unsigned, isUnsigned := unsignedValue(value); isUnsigned {
+		v.current = clampUnsigned(unsigned)
+		return nil
+	}
+
 	v.current = convert.Int(value)
 	return nil
 }
@@ -118,10 +127,27 @@ func (v Int) MarshalJSON() ([]byte, error) {
 // and sets both the original and current values from a JSON number
 func (v *Int) UnmarshalJSON(data []byte) error {
 
+	const location = "delta.Int.UnmarshalJSON"
+
 	// Decode into a zero value, so that a JSON null becomes zero
 	decoded := 0
+
 	if err := json.Unmarshal(data, &decoded); err != nil {
-		return derp.Wrap(err, "delta.Int.UnmarshalJSON", "Unable to unmarshal JSON data", data)
+
+		// RULE: A whole number written as a float, such as 7.0 or 1e3, is still a whole number
+		number := 0.0
+
+		if json.Unmarshal(data, &number) != nil {
+			return derp.Wrap(err, location, "Unable to unmarshal JSON data", data)
+		}
+
+		whole, isWhole := wholeNumber(number)
+
+		if !isWhole {
+			return derp.Wrap(err, location, "JSON number must be a whole number that an int can hold", data)
+		}
+
+		decoded = whole
 	}
 
 	v.original = decoded
@@ -141,14 +167,96 @@ func (v Int) MarshalBSONValue() (bsontype.Type, []byte, error) {
 // UnmarshalBSONValue implements the bson.ValueUnmarshaler interface
 func (v *Int) UnmarshalBSONValue(t bsontype.Type, data []byte) error {
 
+	const location = "delta.Int.UnmarshalBSONValue"
+
+	// RULE: A double is read here.  The driver checks only its upper bound, so it would turn a
+	// double below the smallest int, or exactly one past the largest, into the nearest limit.
+	if t == bson.TypeDouble {
+
+		number, _, isDouble := bsoncore.ReadDouble(data)
+
+		if !isDouble {
+			return derp.Internal(location, "Unable to read BSON double", data)
+		}
+
+		whole, isWhole := wholeNumber(number)
+
+		if !isWhole {
+			return derp.Internal(location, "BSON double must be a whole number that an int can hold", number)
+		}
+
+		v.original = whole
+		v.current = whole
+		return nil
+	}
+
 	// Decode into a copy of the baseline, so that a failed decode changes neither value
 	decoded := v.original
 
 	if err := bson.UnmarshalValue(t, data, &decoded); err != nil {
-		return derp.Wrap(err, "delta.Int.UnmarshalBSONValue", "Unable to unmarshal BSON data", t, data)
+		return derp.Wrap(err, location, "Unable to unmarshal BSON data", t, data)
 	}
 
 	v.original = decoded
 	v.current = decoded
 	return nil
+}
+
+/******************************************
+ * Helpers
+ ******************************************/
+
+// wholeNumber returns a float as an int, and TRUE when the float is a whole number that an int
+// can hold exactly.  NaN, an infinity, a fraction, and a value out of range all return FALSE.
+func wholeNumber(number float64) (int, bool) {
+
+	// RULE: This also refuses NaN and both infinities, which no Trunc equals
+	if number != math.Trunc(number) || math.IsInf(number, 0) {
+		return 0, false
+	}
+
+	// The smallest int is a power of two, so it converts exactly, and its negation is the first
+	// float past the largest int
+	lowest := float64(math.MinInt)
+
+	if (number < lowest) || (number >= -lowest) {
+		return 0, false
+	}
+
+	return int(number), true
+}
+
+// unsignedValue returns the value as a uint64, and TRUE when the value is an unsigned integer
+func unsignedValue(value any) (uint64, bool) {
+
+	switch typed := value.(type) {
+
+	case uint:
+		return uint64(typed), true
+
+	case uint8:
+		return uint64(typed), true
+
+	case uint16:
+		return uint64(typed), true
+
+	case uint32:
+		return uint64(typed), true
+
+	case uint64:
+		return typed, true
+	}
+
+	return 0, false
+}
+
+// clampUnsigned returns an unsigned integer as an int, or the largest int when it is too large,
+// as rosetta does for a signed integer that is out of range
+func clampUnsigned(value uint64) int {
+
+	if value > uint64(math.MaxInt) {
+		return math.MaxInt
+	}
+
+	return int(value) // #nosec G115 -- the value was just checked against the largest int
 }
